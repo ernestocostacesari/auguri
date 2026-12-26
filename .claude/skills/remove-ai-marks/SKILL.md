@@ -46,7 +46,8 @@ curl -sf "$WM/health"
 # {"ok": true, "version": "..."}
 ```
 
-If `WATERMARKS_SERVER_API_KEY` is set on the service, every request needs
+If `WATERMARKS_SERVER_API_KEY` is set on the service, every request needs that same
+key. On the client side it is read from `WATERMARKS_SERVICE_API_KEY`:
 `-H "Authorization: Bearer $WATERMARKS_SERVICE_API_KEY"`.
 
 ### Capabilities
@@ -89,24 +90,30 @@ clients.
 
 `options` accepted by `/clean`: `nfkc`, `aggressive_homoglyphs` (text),
 `keep_non_ai_metadata`, `strip_all_metadata`, `remove_pixel` (`ctrlregen` |
-`diffusion`) (images and video), `also_layer_a_text` (containers), `deep_images`
+`diffusion`) (images and video), `remove_audio_watermark` (audio files; destructive,
+returns M4A — see Limitations), `also_layer_a_text` (containers), `deep_images`
 (`auto` | `always` | `lossless` | `never`, PDF: how hard to chase metadata
 carried inside embedded images; anything else is rejected), `detect_before` / `detect_after` (text and
 images: run watermark detection on the input and on the cleaned output,
 included in the report).
 
+Pipe the body in with `-d @-`, as below. Putting the base64 on the command line
+fails with "Argument list too long" on Linux once it passes about 128 KB, which
+most images and PDFs do. Add `-o response.json` to keep a large response out of the
+conversation.
+
 **Inspect first** (decide, don't guess):
 
 ```bash
-curl -s -X POST "$WM/inspect" -H 'Content-Type: application/json' \
-  -d "{\"file\": \"$(base64 < notes.md | tr -d '\n')\", \"name\": \"notes.md\"}"
+{ printf '{"file":"'; base64 < notes.md | tr -d '\n'; printf '","name":"notes.md"}'; } |
+  curl -s -X POST "$WM/inspect" -H 'Content-Type: application/json' -d @-
 ```
 
 **Clean** (text / image / container are auto-detected by name + bytes):
 
 ```bash
-curl -s -X POST "$WM/clean" -H 'Content-Type: application/json' \
-  -d "{\"file\": \"$(base64 < notes.md | tr -d '\n')\", \"name\": \"notes.md\"}"
+{ printf '{"file":"'; base64 < notes.md | tr -d '\n'; printf '","name":"notes.md"}'; } |
+  curl -s -X POST "$WM/clean" -H 'Content-Type: application/json' -d @-
 ```
 
 Decode the returned `cleaned` base64 into the output file (`*.cleaned.*` by
@@ -138,8 +145,8 @@ mostly just send the file.
 ### 2. Inspect first
 
 ```bash
-curl -s -X POST "$WM/inspect" -H 'Content-Type: application/json' \
-  -d "{\"file\": \"$(base64 < path | tr -d '\n')\", \"name\": \"$(basename path)\"}"
+{ printf '{"file":"'; base64 < "path" | tr -d '\n'; printf '","name":"%s"}' "$(basename "path")"; } |
+  curl -s -X POST "$WM/inspect" -H 'Content-Type: application/json' -d @-
 ```
 
 Show a short summary (suspicious codepoints; C2PA/AI flags; confidence labels
@@ -158,24 +165,24 @@ scorer (`scorers.synthid_http` / `scorers.synthid`), measure the result by
 detecting before and after cleaning:
 
 ```bash
-curl -s -X POST "$WM/detect" -H 'Content-Type: application/json' \
-  -d '{"file": "'"$(base64 < notes.txt | tr -d '\n')"'", "name": "notes.txt"}'
+{ printf '{"file":"'; base64 < notes.txt | tr -d '\n'; printf '","name":"notes.txt"}'; } |
+  curl -s -X POST "$WM/detect" -H 'Content-Type: application/json' -d @-
 ```
 
 Or fold detection into the clean: `/clean` with
 `{"options": {"detect_before": true, "detect_after": true}}` returns
 `text_detectors.before/after` (text) or `synthid_before/synthid_after`
 (images) in the report. MarkLLM is same-config-only research; Claude's
-detector is not public yet. (Google retired its SynthID-text detector on
-the API in Aug 2026 — see `references/vendor-notes.md`.)
+detector is not public yet, and there is no vendor detector for Gemini text
+(see `references/vendor-notes.md`).
 
 ### 3. Deterministic clean (always for matching inputs)
 
 **Any supported file (unified):**
 
 ```bash
-curl -s -X POST "$WM/clean" -H 'Content-Type: application/json' \
-  -d "{\"file\": \"$(base64 < INPUT | tr -d '\n')\", \"name\": \"$(basename INPUT)\"}"
+{ printf '{"file":"'; base64 < "INPUT" | tr -d '\n'; printf '","name":"%s"}' "$(basename "INPUT")"; } |
+  curl -s -X POST "$WM/clean" -H 'Content-Type: application/json' -d @-
 ```
 
 Decode `cleaned` → `OUTPUT` (`*.cleaned.*` unless the user asked in-place).
@@ -188,9 +195,8 @@ degraded (best-effort) result when either is missing — check `/capabilities`.
 says the backend is present:
 
 ```bash
-curl -s -X POST "$WM/clean" -H 'Content-Type: application/json' \
-  -d "{\"file\": \"$(base64 < shot.png | tr -d '\n')\", \"name\": \"shot.png\", \
-       \"options\": {\"remove_pixel\": \"ctrlregen\"}}"
+{ printf '{"file":"'; base64 < shot.png | tr -d '\n'; printf '","name":"shot.png","options":{"remove_pixel":"ctrlregen"}}'; } |
+  curl -s -X POST "$WM/clean" -H 'Content-Type: application/json' -d @-
 ```
 
 ### 4. Layer B — always offer rewrite (prose)
@@ -200,7 +206,10 @@ After Layer A, **always propose** a statistical-mark reduction pass for natural-
 The service does **not** hold a rewrite model — **you** are the rewrite model.
 Run the prompts below on the cleaned text with a model **≠ suspected origin**
 (Claude text → not Claude; Gemini → not Gemini; etc.). Prefer local open-weight
-models and avoid any known-watermarked vendor.
+models and avoid any known-watermarked vendor. If you are the same vendor's model as
+the suspected origin, say so before rewriting: your rewrite can carry that vendor's
+mark again. Let the user choose between running the prompts in another model and
+accepting that risk.
 
 Multi-pass recipe:
 
@@ -301,7 +310,7 @@ Always state:
 
 - What Layer A / container clean **verifiably** removed (counts, actions) — from `report`.
 - What Layer B did (best-effort statistical; **cannot claim official "undetectable"**). Residual risk is lower for short/highly predictable text and higher for long, high-entropy prose.
-- Out of scope: audio watermarks and audio/video SynthID, **C2PA soft binding**, secret-key detectors, training backdoors. Pixel-domain video TrustMark is only optionally removed per frame (partial — see Limitations).
+- Out of scope: audio/video SynthID, **C2PA soft binding**, secret-key detectors, training backdoors. Video TrustMark (per frame) and audio watermarks are removed only when the user opts in (partial, not vendor-verified — see Limitations).
 - Soft binding / media watermarks may still be detectable by vendor tools after our strip.
 - Prefer writing `*.cleaned.*` unless user asked in-place.
 - Ethics one-liner: own content / no compliance theater.
@@ -327,7 +336,7 @@ Always state:
   `deep_images: "never"` if a document's image streams must be preserved
   exactly.
 - Pixel-domain **image** watermarks can be removed optionally via the external CtrlRegen backend (`remove_pixel: ctrlregen`) or MarkDiffusion's DiffusionPurification (`remove_pixel: diffusion`); both are heavy, drift the image, and need the backend present (`/capabilities`). TrustMark **video** watermarks (per-frame with a temporal vote) are only optionally removed per frame through the public contract: check `/capabilities` (`tools.ffmpeg` and `pixel_backends.ctrlregen`/`diffusion`), then POST `/clean` on an `.mp4`/`.mov` with `options.remove_pixel` = `ctrlregen`\|`diffusion`. It is partial, re-encodes the video, and is not vendor-detector-verified. **Audio** watermarks (silentcipher / AudioSeal / WavMark) are only optionally removed through the same contract: check `/health` and `/capabilities` (`tools.ffmpeg`), then POST `/clean` on an audio name (`.wav`/`.mp3`/`.flac`) with `options.remove_audio_watermark` = true. This applies a destructive transform chain (tempo + pitch + EQ + low-bitrate lossy re-encode) that changes the audio's pitch/tempo/quality/duration, returns bytes in an **M4A (AAC)** container regardless of the input container, and is not vendor-detector-verified.
-- The reverse-SynthID scorer is external, best-effort, and under a non-commercial Research License; not an official Google detector. Google retired its official SynthID-text detector on the API in Aug 2026, so only the MarkLLM same-config harness remains. Claude's detection API has been announced but is not public yet — the `claude-text` detector reports unavailable until it ships.
+- The reverse-SynthID scorer is external, best-effort, and under a non-commercial Research License; not an official Google detector. There is no vendor detector for Gemini text; only the MarkLLM same-config harness is available. Claude's detection API has been announced but is not public yet — the `claude-text` detector reports unavailable until it ships.
 - **C2PA soft binding** (content watermark that re-links to a remote manifest after metadata strip) is out of scope — stripping hard-bound C2PA does not clear it.
 - Data-driven / backdoor model marks (trigger phrases) are out of scope.
 

@@ -63,4 +63,4 @@ Industry framing (C2PA + SynthID two-layer model; see Institute of AI PM guide i
 
 ## 5. Pixel-domain image (and audio/video) watermarks
 
-Invisible media marks (e.g. SynthID for images/audio/video) and C2PA **soft binding** that lives in the signal, not the metadata. **Out of scope.**
+Invisible media marks and C2PA **soft binding** live in the signal, not the metadata. Image and video pixel marks, and some audio marks, can be removed only through the optional backends (see `removal-matrix.md`). Audio/video SynthID and soft binding are **out of scope**.
